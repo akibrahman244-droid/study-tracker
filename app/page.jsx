@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import { useSession, signIn, signOut } from "next-auth/react";
+import { watchPlannerAuth, autoConnectPlanner, listenPlannerEdits, connectPlanner, disconnectPlanner, pushPlannerData } from "./planner-sync";
 
 export default function Home() {
   // --- Real Gmail Login via NextAuth ---
@@ -137,6 +138,87 @@ export default function Home() {
   // --- Save/load user data (by Gmail, in this browser) ---
   const [dataLoaded, setDataLoaded] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+
+  // --- Daily Planner sync (mirrors courses to Firestore; same Google account = same data) ---
+  // off = not connected, on = connected & syncing, error = last write failed, mismatch = wrong Google account
+  const [plSync, setPlSync] = useState("off");
+  useEffect(() => {
+    let unsub = null;
+    let dead = false;
+    watchPlannerAuth((u) => {
+      if (dead) return;
+      setPlSync(u && user?.email && (u.email || "").toLowerCase() === user.email.toLowerCase() ? "on" : "off");
+    })
+      .then((f) => { if (dead) f && f(); else unsub = f; })
+      .catch(() => {});
+    return () => { dead = true; if (unsub) unsub(); };
+  }, [user?.email]);
+  // Automatic connect: uses the Google login token (fresh for ~1h after login). Firebase then keeps its own session.
+  useEffect(() => {
+    if (!user?.email || !session?.idToken) return;
+    if (Date.now() - (session.idTokenAt || 0) > 55 * 60 * 1000) return;
+    autoConnectPlanner(session.idToken, user.email)
+      .then(() => setPlSync("on"))
+      .catch(() => {});
+  }, [session?.idToken, user?.email]);
+  const handleConnectPlanner = async () => {
+    try {
+      await connectPlanner(user?.email);
+      setPlSync("on");
+    } catch (e) {
+      setPlSync(e && e.code === "mismatch" ? "mismatch" : "error");
+    }
+  };
+  const handleDisconnectPlanner = async () => {
+    try { await disconnectPlanner(); } catch (e) {}
+    setPlSync("off");
+  };
+  // Changes made in the Planner (chapter / topic ticks, CT / assignment / attendance marks) come back here.
+  const plAppliedT = useRef(0);
+  useEffect(() => {
+    if (plSync !== "on" || !dataLoaded) return;
+    let off = null;
+    let dead = false;
+    listenPlannerEdits((d) => {
+      if (!d || (d.t || 0) <= plAppliedT.current) return;
+      let remote = null;
+      try { remote = JSON.parse(d.j).courses; } catch (e) { return; }
+      if (!Array.isArray(remote)) return;
+      plAppliedT.current = d.t || 0;
+      setMyCourses((prev) =>
+        prev.map((c) => {
+          const r = remote.find((x) => String(x.id) === String(c.id));
+          if (!r) return c;
+          return {
+            ...c,
+            ctMarks: Array.isArray(r.ctMarks) ? r.ctMarks : c.ctMarks,
+            assignmentMark: r.assignmentMark === undefined ? c.assignmentMark : r.assignmentMark,
+            attendanceMark: r.attendanceMark === undefined ? c.attendanceMark : r.attendanceMark,
+            chapters: (c.chapters || []).map((ch) => {
+              const rc = (r.chapters || []).find((x) => x.id === ch.id);
+              if (!rc) return ch;
+              return {
+                ...ch,
+                done: !!rc.done,
+                topics: (ch.topics || []).map((tp) => {
+                  const rt = (rc.topics || []).find((y) => y.id === tp.id);
+                  return rt ? { ...tp, done: !!rt.done } : tp;
+                }),
+              };
+            }),
+          };
+        })
+      );
+    }).then((f) => { if (dead) f && f(); else off = f; }).catch(() => {});
+    return () => { dead = true; if (off) off(); };
+  }, [plSync, dataLoaded]);
+  useEffect(() => {
+    if (plSync !== "on" || !dataLoaded) return;
+    const t = setTimeout(() => {
+      pushPlannerData(myCourses, plAppliedT.current).catch(() => setPlSync("error"));
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [myCourses, dataLoaded, plSync]);
   const currentEmailRef = useRef(null);
 
   useEffect(() => {
@@ -2210,6 +2292,41 @@ export default function Home() {
               </span>
               <span className="text-red-400">›</span>
             </button>
+
+            {/* Daily Planner sync */}
+            <div className={`p-3.5 rounded-2xl border ${plSync === "on" ? "bg-emerald-50 border-emerald-200" : "bg-slate-50 border-slate-200"}`}>
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-800">
+                    {lang === "bn" ? "🔗 Daily Planner সিঙ্ক" : "🔗 Daily Planner sync"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    {plSync === "on"
+                      ? (lang === "bn" ? "অটো চালু আছে. কোর্স ও অগ্রগতি Planner-এ নিজে থেকেই আসবে।" : "On automatically. Every change shows up in the Planner by itself.")
+                      : plSync === "mismatch"
+                      ? (lang === "bn" ? "ভুল Google অ্যাকাউন্ট. এই অ্যাকাউন্টটাই বেছে নাও।" : "Wrong Google account. Pick the same account you logged in with.")
+                      : plSync === "error"
+                      ? (lang === "bn" ? "সিঙ্ক হয়নি. আবার চেষ্টা করো।" : "Sync failed. Try again.")
+                      : (lang === "bn" ? "লগ-আউট করে আবার লগইন করলে অটো কানেক্ট হবে।" : "Log out and log in once and it connects by itself. Or tap Connect.")}
+                  </p>
+                </div>
+                {plSync === "on" ? (
+                  <button
+                    onClick={handleDisconnectPlanner}
+                    className="text-[11px] font-bold text-slate-500 hover:text-slate-700 bg-white border border-slate-200 px-3 py-1.5 rounded-full transition shrink-0"
+                  >
+                    {lang === "bn" ? "বন্ধ" : "Turn off"}
+                  </button>
+                ) : (
+                  <button
+                    onClick={handleConnectPlanner}
+                    className="text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 px-3 py-1.5 rounded-full transition shrink-0"
+                  >
+                    {lang === "bn" ? "কানেক্ট" : "Connect"}
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Account Section */}
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
