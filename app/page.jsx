@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useSession, signIn, signOut } from "next-auth/react";
 import { watchPlannerAuth, autoConnectPlanner, listenPlannerEdits, connectPlanner, disconnectPlanner, pushPlannerData, loadStudyData, saveStudyData } from "./planner-sync";
+import { missingSeed } from "./seed-courses";
 
 export default function Home() {
   // --- Real Gmail Login via NextAuth ---
@@ -2496,6 +2497,15 @@ export default function Home() {
       {user && plSync !== "on" && (
         <button onClick={handleConnectPlanner} className="fixed top-3 left-3 right-3 z-50 rounded-xl bg-blue-600 text-white text-sm font-bold p-3 shadow-lg">
           {lang === "bn" ? "ডাটা লোড করতে Google কানেক্ট করো" : "Connect Google to load your data"}
+        </button>
+      )}
+
+      {dataLoaded && plSync === "on" && missingSeed(myCourses).length > 0 && (
+        <button
+          onClick={() => setMyCourses((prev) => [...prev, ...missingSeed(prev)])}
+          className="fixed bottom-28 left-3 right-3 z-30 rounded-xl bg-emerald-600 text-white text-sm font-bold p-3 shadow-lg"
+        >
+          {lang === "bn" ? "2-2 এর কোর্স লোড করো" : "Load 2-2 courses"}
         </button>
       )}
 
