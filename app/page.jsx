@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import { useSession, signIn, signOut } from "next-auth/react";
-import { watchPlannerAuth, autoConnectPlanner, listenPlannerEdits, connectPlanner, disconnectPlanner, pushPlannerData } from "./planner-sync";
+import { watchPlannerAuth, autoConnectPlanner, listenPlannerEdits, connectPlanner, disconnectPlanner, pushPlannerData, loadStudyData, saveStudyData } from "./planner-sync";
 
 export default function Home() {
   // --- Real Gmail Login via NextAuth ---
@@ -220,18 +220,28 @@ export default function Home() {
     return () => clearTimeout(t);
   }, [myCourses, dataLoaded, plSync]);
   const currentEmailRef = useRef(null);
+  const [saveError, setSaveError] = useState(""); // shown on screen when the server fails
 
   useEffect(() => {
     if (!user?.email) {
       setDataLoaded(false);
       return;
     }
+    if (plSync !== "on" || (dataLoaded && currentEmailRef.current === user.email)) return;
+    setDataLoaded(false);
     currentEmailRef.current = user.email;
     (async () => {
       try {
-        const res = await fetch("/api/data");
-        if (res.ok) {
-          const data = await res.json();
+        let data = await loadStudyData(user.email);
+        {
+          if (!data) {
+            // first run on Firebase: move the old server data over, if any
+            const res = await fetch("/api/data").catch(() => null);
+            if (res && res.ok) data = await res.json();
+          }
+          // If the last save failed, the browser backup is newer than the server copy
+          const backup = localStorage.getItem(`studyTracker:pending:${user.email}`);
+          if (backup) data = JSON.parse(backup);
           if (data) {
             const loadedRestore = data.settings?.restoreLastState ?? true;
             const applyCardState = (list) =>
@@ -260,12 +270,14 @@ export default function Home() {
             setSelectedRoomId(null);
           }
         }
+        setSaveError("");
+        setDataLoaded(true);
       } catch (e) {
-        // If there is a network issue, data won't load, but it stays saved on the server and isn't lost
+        // Don't mark as loaded: that would save an empty list over the real data
+        setSaveError(`Load failed (${e.message}). Don't add anything now; reload the page.`);
       }
-      setDataLoaded(true);
     })();
-  }, [user?.email]);
+  }, [user?.email, plSync === "on"]);
 
   useEffect(() => {
     if (!dataLoaded || !currentEmailRef.current) return;
@@ -278,13 +290,18 @@ export default function Home() {
     };
     setIsSyncing(true);
     const t = setTimeout(() => {
-      fetch("/api/data", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      })
-        .catch(() => {})
+      const key = `studyTracker:pending:${currentEmailRef.current}`;
+      const body = JSON.stringify(payload);
+      localStorage.setItem(key, body);
+      saveStudyData(currentEmailRef.current, body)
+        .then(() => {
+          localStorage.removeItem(key);
+          setSaveError("");
+        })
+        .catch((e) => setSaveError(`Save failed (${e.message}). A backup is kept in this browser.`))
         .finally(() => setIsSyncing(false));
+      // copy for the friends feature only
+      fetch("/api/data", { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => {});
     }, 700);
     return () => clearTimeout(t);
   }, [myCourses, friendCourses, rooms, selectedRoomId, dataLoaded, darkMode, restoreLastState]);
@@ -2468,6 +2485,18 @@ export default function Home() {
             </div>
           </div>
         </div>
+      )}
+
+      {saveError && (
+        <div role="alert" className="fixed top-3 left-3 right-3 z-50 rounded-xl bg-red-600 text-white text-xs font-bold p-3 shadow-lg break-words">
+          {saveError}
+        </div>
+      )}
+
+      {user && plSync !== "on" && (
+        <button onClick={handleConnectPlanner} className="fixed top-3 left-3 right-3 z-50 rounded-xl bg-blue-600 text-white text-sm font-bold p-3 shadow-lg">
+          {lang === "bn" ? "ডাটা লোড করতে Google কানেক্ট করো" : "Connect Google to load your data"}
+        </button>
       )}
 
       {/* Saving indicator (bottom-left, above Settings) */}

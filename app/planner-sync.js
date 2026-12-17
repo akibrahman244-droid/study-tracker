@@ -123,3 +123,23 @@ export async function listenPlannerEdits(cb) {
   });
   return () => { stop(); if (un) un(); };
 }
+
+// ---- Main storage for the study tracker: studyApp/{uid} ----
+async function myDoc(email) {
+  const f = await fb();
+  await f.au.authStateReady();
+  const u = f.au.currentUser;
+  if (!u || (u.email || "").toLowerCase() !== (email || "").toLowerCase()) throw new Error("Google not connected");
+  return { f, ref: f.fs.doc(f.db, "studyApp", u.uid) };
+}
+
+export async function loadStudyData(email) {
+  const { f, ref } = await myDoc(email);
+  const s = await f.fs.getDocFromServer(ref);
+  return s.exists() ? JSON.parse(s.data().j) : null;
+}
+
+export async function saveStudyData(email, json) {
+  const { f, ref } = await myDoc(email);
+  await f.fs.setDoc(ref, { j: json, t: Date.now() });
+}
